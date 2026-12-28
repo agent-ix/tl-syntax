@@ -17,8 +17,9 @@ When a caller supplies execution input beyond an existing formula edition,
 `tl-syntax` SHALL validate a borrowed `tl-syntax.discrete-graph/v1` graph whose
 indices, profile, extent, count semantics, and operator data are represented
 without narrowing a checked `u64` value into the existing `u32` wire graph.
-The new view is an execution input, not a replacement wire edition, parser,
-evaluator, or source-authority record.
+The graph SHALL also carry the host's prepared formula identity and explicit
+subformula equivalence labels. The new view is an execution input, not a
+replacement wire edition, parser, evaluator, or source-authority record.
 
 ## Inputs
 
@@ -26,13 +27,17 @@ evaluator, or source-authority record.
 - A closed extent or an open extent with an explicit lower origin.
 - A root node, topologically ordered node rows, atom-slot rows, interval
   endpoints, and explicit counted-edge rules.
+- A caller-owned prepared formula identity and one opaque subformula identity
+  per node row. These identify immutable prepared structure across bindings;
+  they are distinct from occurrence rows, atom slots, and FSL owner identities.
 - A caller-owned scratch slice and node/work ceiling where validation needs
   them.
 
 ## Outputs
 
-- A borrowed validated graph view that retains the supplied profile and node
-  order and exposes the root, node/atom identities, and checked bounds.
+- A borrowed validated graph view that retains the supplied profile, occurrence
+  order, prepared formula identity, subformula identities, atom-slot mapping,
+  root, and checked bounds.
 - A typed refusal identifying an unknown edition/profile, invalid or stale
   index, non-topological ordering, unrepresentable extent, overflow, or
   exhausted caller limit.
@@ -51,7 +56,19 @@ The graph SHALL treat atom slots as opaque caller identities. Structural equalit
 equal propositions, equal text, or equal graph fragments SHALL NOT mint an
 FSL claim, occurrence, binding, capture, or source span. Repeated uses remain
 separate node occurrences unless the caller explicitly maps them to one atom
-slot.
+slot. The prepared formula and subformula identities SHALL likewise remain
+opaque host identities: equal identity labels permit reuse of the corresponding
+immutable prepared structure only within the caller's identity scope. They do
+not merge occurrence rows, authorize an FSL read, or establish semantic
+equivalence by themselves. The graph validator checks identity-table shape and
+references but does not repeatedly rescan formula structure to discover
+equivalence. The public borrowed view SHALL name the opaque tokens
+`PreparedFormulaIdentity` and `PreparedSubformulaIdentity`. The `tl-syntax`
+borrowed view SHALL expose the occurrence index and subformula identity as
+separate fields on every node row.
+FSL's prepared-identity registry is responsible for assigning the same formula
+identity only to the same canonical owner graph and profile; TL preserves and
+uses those tokens without treating them as proof of owner authority.
 
 Existing formula-v1 and formula-v2 documents remain unchanged. An export to
 either edition SHALL return a typed representability refusal when the graph
@@ -66,8 +83,9 @@ wrap, or silently select another profile.
 | FR-292-AC-2 | Missing, reordered, stale, out-of-range, cyclic, or non-topological references and unknown edition/profile identities return a typed refusal before a validated view is exposed. | Test |
 | FR-292-AC-3 | Closed and open extents, `u32::MAX`, `u32::MAX + 1`, `u64::MAX`, and checked overflow cases are distinguished exactly; no u64 value is truncated into formula-v1 or formula-v2. | Test |
 | FR-292-AC-4 | Graphs with 63, 64, and 65 atom slots and deeply nested valid nodes validate or refuse only at their supplied limits, without recursive stack growth or hidden allocation in the default borrowed API. | Test |
-| FR-292-AC-5 | Distinct occurrences of a reused node remain distinct; changing atom-slot mapping changes only the stated slot identities, and no TL shape or structural equality asserts an FSL claim or source binding. | Test |
-| FR-292-AC-6 | The default feature remains no_std, allocation-free, dependency-free, and unsafe-free for this view; owned and serde encodings remain behind their existing feature boundaries. | Test |
+| FR-292-AC-5 | Distinct occurrence rows remain distinct while caller-supplied equal subformula identities and atom slots are preserved exactly for preparation-time sharing; changing either mapping changes only that opaque mapping, and no TL shape or structural equality asserts an FSL claim or source binding. | Test |
+| FR-292-AC-6 | Prepared formula and subformula identities survive preparation unchanged; incomplete or out-of-order identity rows are refused, and source/package constructors produce the same identity mapping for the same checked graph/profile cohort. | Test |
+| FR-292-AC-7 | The default feature remains no_std, allocation-free, dependency-free, and unsafe-free for this view; owned and serde encodings remain behind their existing feature boundaries. | Test |
 
 ## Dependencies
 
