@@ -1,7 +1,10 @@
 ---
 id: MRS-001
 title: tl-syntax v0.1 master requirements
-type: MasterRequirements
+type: master-requirements
+name: tl-syntax
+org: agent-ix
+component_type: library
 ---
 
 # Master Requirements Specification
@@ -56,7 +59,8 @@ check compatibility and determinism.
 The stakeholder requirements define portability and interoperability needs.
 Functional requirements own interval validation, graph validation, identity,
 versioning, corpus publication, bounded signal declarations, proposition
-binding, and caller-source context.
+binding, caller-source context, and the versioned wide discrete execution graph
+defined by [FR-292](./requirements/FR-292-version-the-wide-discrete-execution-graph.md).
 Non-functional requirements constrain the feature boundary and deterministic
 domain behavior. The test matrix maps every acceptance criterion to executable or
 inspection evidence.
@@ -73,4 +77,5 @@ inspection evidence.
 - [Strict owner artifact contracts](./requirements/FR-014-publish-strict-syntax-artifacts.md).
 - [Progressive source-readiness child](https://github.com/agent-ix/tl-syntax/issues/34).
 - [Progressive source-readiness specification](./source-readiness.md).
+- [Versioned wide discrete execution graph](./requirements/FR-292-version-the-wide-discrete-execution-graph.md).
 - Cargo package manifest and repository contribution policy.

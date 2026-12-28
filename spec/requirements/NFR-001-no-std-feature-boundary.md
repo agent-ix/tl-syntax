@@ -18,9 +18,11 @@ when default features are disabled or left unchanged.
 ## Scope
 
 The requirement covers the public interval, identity, node, profile, borrowed
-formula, borrowed signal-catalog, borrowed requirement-context, and validation
-APIs. Owned documents and strings are isolated behind `alloc`; serde support is
-isolated behind `serde` and implies `alloc`.
+formula, borrowed signal-catalog, borrowed requirement-context, execution graph,
+and validation APIs. The [FR-292](./FR-292-version-the-wide-discrete-execution-graph.md)
+view remains borrowed and allocation-free in the default feature set. Owned
+documents and strings are isolated behind `alloc`; serde support is isolated
+behind `serde` and implies `alloc`.
 Borrowed signal-catalog validation may mutate caller-owned `u32` scratch but
 shall neither allocate nor retain that scratch in the validated result.
 
