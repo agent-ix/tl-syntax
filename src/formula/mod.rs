@@ -1,5 +1,6 @@
 //! Formula graph, semantic profile, and owner-document contracts.
 
+pub mod discrete;
 pub mod graph;
 pub mod infinite;
 pub mod profile;
