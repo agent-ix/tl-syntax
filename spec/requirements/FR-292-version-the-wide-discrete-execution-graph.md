@@ -23,7 +23,8 @@ replacement wire edition, parser, evaluator, or source-authority record.
 
 ## Inputs
 
-- A borrowed graph edition tag and validated discrete profile identity.
+- A borrowed graph edition tag and profile identifier, validated by the graph
+  constructor.
 - A closed extent or an open extent with an explicit lower origin.
 - A root node, topologically ordered node rows, atom-slot rows, and interval
   endpoints, including an optional upper interval endpoint.
@@ -61,7 +62,8 @@ The graph SHALL treat atom slots as opaque caller identities. Structural equalit
 equal propositions, equal text, or equal graph fragments SHALL NOT mint an
 FSL claim, occurrence, binding, capture, or source span. Repeated uses remain
 separate node occurrences unless the caller explicitly maps them to one atom
-slot. The prepared formula and subformula identities SHALL likewise remain
+slot. Repeated uses SHALL remain distinct node occurrences even when the host
+maps them to one atom slot. The prepared formula and subformula identities SHALL likewise remain
 opaque host identities: equal identity labels permit reuse of the corresponding
 immutable prepared structure only within the caller's identity scope. They do
 not merge occurrence rows, authorize an FSL read, or establish semantic
@@ -78,7 +80,13 @@ uses those tokens without treating them as proof of owner authority.
 Existing formula-v1 and formula-v2 documents remain unchanged. An export to
 either edition SHALL return a typed representability refusal when the graph
 contains a value that edition cannot represent; it SHALL never truncate,
-wrap, or silently select another profile.
+wrap, or silently select another profile. The `alloc`-gated projection SHALL
+also round-trip representable formula-v1, formula-v2, and unbounded-v1
+documents through the wide view. Import requires explicit caller-supplied
+prepared formula, per-row subformula, atom-slot, and extent metadata; TL SHALL
+not infer those identities from structural equality. Export uses retained
+source proposition identities where supplied, otherwise dense slot ordinals,
+and explicitly omits host identity and extent metadata from legacy documents.
 
 ## Acceptance Criteria
 
@@ -88,7 +96,7 @@ wrap, or silently select another profile.
 | FR-292-AC-2 | Missing, reordered, stale, out-of-range, cyclic, or non-topological references and unknown edition/profile identities return a typed refusal before a validated view is exposed. | Test |
 | FR-292-AC-3 | Closed and open extents and intervals, `u32::MAX`, `u32::MAX + 1`, `u64::MAX`, and checked overflow cases are distinguished exactly; no u64 value is truncated into formula-v1 or formula-v2. | Test |
 | FR-292-AC-4 | Graphs with 63, 64, and 65 atom slots and deeply nested valid nodes validate or refuse only at their supplied limits, without recursive stack growth or hidden allocation in the default borrowed API. | Test |
-| FR-292-AC-5 | Distinct occurrence rows remain distinct while caller-supplied equal subformula identities and atom slots are preserved exactly for preparation-time sharing; changing either mapping changes only that opaque mapping, and no TL shape or structural equality asserts an FSL claim or source binding. | Test |
+| FR-292-AC-5 | Distinct occurrence rows remain distinct while caller-supplied equal subformula identities and atom-slot mappings are preserved exactly for preparation-time sharing; changing either mapping changes only that opaque mapping, and no TL shape or structural equality asserts an FSL claim or source binding. | Test |
 | FR-292-AC-6 | Prepared formula and subformula identities survive validation unchanged; out-of-order occurrence rows, malformed child references, and unknown profile identities are refused. Source/package identity equality is verified at the shared construction boundary in IT-020. | Test |
 | FR-292-AC-7 | The default feature remains no_std, allocation-free, dependency-free, and unsafe-free for this view; owned and serde encodings remain behind their existing feature boundaries. | Test |
 

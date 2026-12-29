@@ -20,7 +20,7 @@ relationships:
 | FR-005 | FR-005-AC-1, FR-005-AC-2, FR-005-AC-3 | TC-012, TC-013, TC-014 | ✅ covered |
 | FR-007 | FR-007-AC-1, FR-007-AC-2, FR-007-AC-3, FR-007-AC-4, FR-007-AC-5 | TC-027, TC-028, TC-029, TC-030, TC-031, TC-032 | ✅ covered |
 | FR-014 | FR-014-AC-1 through FR-014-AC-5 | TC-075 | ✅ covered |
-| FR-292 | FR-292-AC-1 through FR-292-AC-7 | TC-076, TC-077, TC-078, TC-079 | 🟡 partial |
+| FR-292 | FR-292-AC-1 through FR-292-AC-7 | TC-076, TC-077, TC-078, TC-079, TC-080 | 🟡 partial |
 
 ## Stakeholder Requirement Coverage
 
@@ -73,3 +73,4 @@ relationships:
 | TC-077 | Refuse unsupported edition/profile identities, stale references and exhausted limits | Integration | P0 | FR-292-AC-2, FR-292-AC-6 | ✅ implemented in `tests/discrete_graph.rs` |
 | TC-078 | Validate 63/64/65 slots and deep graphs without recursive traversal | Integration | P0 | FR-292-AC-4, FR-292-AC-7 | ✅ implemented in `tests/discrete_graph.rs` |
 | TC-079 | Preserve mixed finite and open-upper bounds and refuse unrepresentable legacy exports | Integration | P0 | FR-292-AC-1, FR-292-AC-3, FR-292-AC-7 | ✅ implemented in `tests/discrete_graph.rs` (default and alloc runs) |
+| TC-080 | Lift and re-export v1, v2 and unbounded formula editions with explicit host metadata | Integration | P0 | FR-292-AC-3, FR-292-AC-5, FR-292-AC-6 | ✅ implemented in `tests/discrete_graph.rs` (alloc run) |

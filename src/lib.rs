@@ -35,9 +35,13 @@ pub use contracts::manifest::{
 #[cfg(feature = "alloc")]
 pub use formula::discrete::DiscreteExportError;
 pub use formula::discrete::{
-    AtomSlotIdentity, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput, DiscreteGraphLimits,
-    DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind, DiscreteProfile,
-    PreparedFormulaIdentity, PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
+    AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput,
+    DiscreteGraphLimits, DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind,
+    DiscreteProfile, PreparedFormulaIdentity, PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
+};
+#[cfg(feature = "alloc")]
+pub use formula::discrete_document::{
+    DiscreteAtomBinding, DiscreteGraphImportError, OwnedDiscreteGraph,
 };
 #[cfg(feature = "alloc")]
 pub use formula::document::{

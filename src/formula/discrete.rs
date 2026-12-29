@@ -1,7 +1,10 @@
 //! Borrowed, wide-index execution graphs for discrete temporal formulas.
 
+use super::graph::PropositionId;
 #[cfg(feature = "alloc")]
-use super::graph::{FormulaError, Interval, Node, NodeId, NodeKind, PropositionId};
+use super::graph::{FormulaError, Interval, Node, NodeId, NodeKind};
+#[cfg(feature = "alloc")]
+use super::infinite::InfiniteFormulaError;
 use super::profile::{SemanticProfile, TemporalFamily};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -113,6 +116,41 @@ impl AtomSlotIdentity {
     /// Returns the opaque host value without assigning it TL meaning.
     pub const fn value(self) -> u64 {
         self.0
+    }
+}
+
+/// One dense atom slot plus an optional source-edition proposition identity.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DiscreteAtomSlot {
+    identity: AtomSlotIdentity,
+    source_proposition: Option<PropositionId>,
+}
+
+impl DiscreteAtomSlot {
+    /// Creates a graph-local slot with no legacy proposition metadata.
+    pub const fn new(identity: AtomSlotIdentity) -> Self {
+        Self {
+            identity,
+            source_proposition: None,
+        }
+    }
+
+    /// Creates a slot lifted from an existing formula edition.
+    pub const fn from_proposition(identity: AtomSlotIdentity, proposition: PropositionId) -> Self {
+        Self {
+            identity,
+            source_proposition: Some(proposition),
+        }
+    }
+
+    /// Returns the host-owned opaque slot identity.
+    pub const fn identity(self) -> AtomSlotIdentity {
+        self.identity
+    }
+
+    /// Returns the source-edition proposition identity, when retained.
+    pub const fn source_proposition(self) -> Option<PropositionId> {
+        self.source_proposition
     }
 }
 
@@ -297,7 +335,7 @@ pub struct DiscreteGraphInput<'a> {
     /// Topologically ordered occurrence rows.
     pub nodes: &'a [DiscreteNode],
     /// Opaque atom-slot identities.
-    pub atom_slots: &'a [AtomSlotIdentity],
+    pub atom_slots: &'a [DiscreteAtomSlot],
 }
 
 /// Allocation-free validated view of a borrowed discrete execution graph.
@@ -334,6 +372,31 @@ impl<'a> DiscreteGraphView<'a> {
                 limit: limits.max_atom_slots,
             });
         }
+        let mut work = 0_u64;
+        let mut legacy_metadata = None;
+        let mut previous_proposition = None;
+        for slot in input.atom_slots {
+            work = work
+                .checked_add(1)
+                .ok_or(DiscreteGraphError::CountOverflow)?;
+            if work > limits.max_work {
+                return Err(DiscreteGraphError::WorkLimitExceeded {
+                    work,
+                    limit: limits.max_work,
+                });
+            }
+            let has_legacy_metadata = slot.source_proposition.is_some();
+            if legacy_metadata.is_some_and(|previous| previous != has_legacy_metadata) {
+                return Err(DiscreteGraphError::MixedLegacyAtomMetadata);
+            }
+            legacy_metadata = Some(has_legacy_metadata);
+            if let Some(proposition) = slot.source_proposition {
+                if previous_proposition.is_some_and(|previous| previous >= proposition) {
+                    return Err(DiscreteGraphError::LegacyAtomMetadataNotOrdered);
+                }
+                previous_proposition = Some(proposition);
+            }
+        }
         if input.nodes.is_empty() || input.root >= node_count {
             return Err(DiscreteGraphError::RootOutOfRange {
                 root: input.root,
@@ -341,7 +404,6 @@ impl<'a> DiscreteGraphView<'a> {
             });
         }
 
-        let mut work = 0_u64;
         for (index, node) in input.nodes.iter().enumerate() {
             work = work
                 .checked_add(1)
@@ -443,15 +505,16 @@ impl<'a> DiscreteGraphView<'a> {
     }
 
     /// Returns all opaque atom-slot identities in caller order.
-    pub const fn atom_slots(self) -> &'a [AtomSlotIdentity] {
+    pub const fn atom_slots(self) -> &'a [DiscreteAtomSlot] {
         self.input.atom_slots
     }
 
     /// Exports representable graphs as existing formula-v1 or formula-v2 documents.
     ///
     /// This conversion is available only with `alloc`. It refuses profiles,
-    /// bounds, proposition identities, and indices that the selected edition
-    /// cannot represent. It never narrows a `u64` value.
+    /// bounds, and indices that the selected edition cannot represent. The
+    /// output uses dense atom-slot ordinals as proposition IDs; opaque host
+    /// identities and execution extent are intentionally omitted.
     #[cfg(feature = "alloc")]
     pub fn to_formula_document(
         self,
@@ -476,8 +539,25 @@ impl<'a> DiscreteGraphView<'a> {
                 });
             }
         };
+        if self.input.nodes.len() > super::graph::MAX_FORMULA_DOCUMENT_NODES {
+            return Err(DiscreteExportError::DocumentValidation(
+                FormulaError::DocumentNodeLimitExceeded {
+                    node_count: self.input.nodes.len(),
+                    limit: super::graph::MAX_FORMULA_DOCUMENT_NODES,
+                },
+            ));
+        }
         let root = node_id(self.input.root, self.input.root)?;
-        let mut nodes = Vec::with_capacity(self.input.nodes.len());
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(self.input.nodes.len())
+            .map_err(|_| DiscreteExportError::AllocationFailure {
+                requested_bytes: self
+                    .input
+                    .nodes
+                    .len()
+                    .saturating_mul(core::mem::size_of::<Node>()),
+            })?;
         for node in self.input.nodes {
             nodes.push(legacy_node(*node, self.input.atom_slots)?);
         }
@@ -490,6 +570,52 @@ impl<'a> DiscreteGraphView<'a> {
             }
         };
         result.map_err(DiscreteExportError::DocumentValidation)
+    }
+
+    /// Exports an infinite-profile graph as the existing unbounded-v1 document.
+    ///
+    /// The caller supplies the clock authority, while the graph supplies only
+    /// discrete formula structure. Host identity tokens and extent metadata are
+    /// omitted; proposition IDs are dense atom-slot ordinals.
+    #[cfg(feature = "alloc")]
+    pub fn to_infinite_document(
+        self,
+        clock: super::infinite::InfiniteClock,
+    ) -> Result<super::infinite::InfiniteFormulaDocument, DiscreteExportError> {
+        if self.profile != DiscreteProfile::InfiniteTraceV1 {
+            return Err(DiscreteExportError::InfiniteProfileRequired {
+                actual: self.profile,
+            });
+        }
+        if self.input.nodes.len() > super::graph::MAX_FORMULA_DOCUMENT_NODES {
+            return Err(DiscreteExportError::DocumentValidation(
+                FormulaError::DocumentNodeLimitExceeded {
+                    node_count: self.input.nodes.len(),
+                    limit: super::graph::MAX_FORMULA_DOCUMENT_NODES,
+                },
+            ));
+        }
+        let root = node_id(self.input.root, self.input.root)?;
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(self.input.nodes.len())
+            .map_err(|_| DiscreteExportError::AllocationFailure {
+                requested_bytes: self
+                    .input
+                    .nodes
+                    .len()
+                    .saturating_mul(core::mem::size_of::<super::infinite::InfiniteNode>()),
+            })?;
+        for node in self.input.nodes {
+            nodes.push(infinite_node(*node, self.input.atom_slots)?);
+        }
+        super::infinite::InfiniteFormulaDocument::new(
+            SemanticProfile::InfiniteTraceV1,
+            clock,
+            root,
+            nodes,
+        )
+        .map_err(DiscreteExportError::InfiniteDocumentValidation)
     }
 }
 
@@ -518,7 +644,7 @@ fn interval(value: DiscreteInterval, row: u64) -> Result<Interval, DiscreteExpor
 #[cfg(feature = "alloc")]
 fn legacy_node(
     node: DiscreteNode,
-    atom_slots: &[AtomSlotIdentity],
+    atom_slots: &[DiscreteAtomSlot],
 ) -> Result<Node, DiscreteExportError> {
     let row = node.occurrence_index;
     let operand = |value| node_id(value, row);
@@ -527,20 +653,23 @@ fn legacy_node(
         DiscreteNodeKind::False => NodeKind::False,
         DiscreteNodeKind::True => NodeKind::True,
         DiscreteNodeKind::Atom { slot } => {
-            let slot_index = usize::try_from(slot)
-                .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?;
-            let identity = atom_slots
-                .get(slot_index)
+            atom_slots
+                .get(
+                    usize::try_from(slot)
+                        .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?,
+                )
                 .ok_or(DiscreteExportError::AtomSlotOutOfRange { row, slot })?;
-            let proposition = u32::try_from(identity.value()).map_err(|_| {
-                DiscreteExportError::WideAtomIdentity {
-                    row,
-                    value: identity.value(),
-                }
-            })?;
-            NodeKind::Proposition {
-                proposition: PropositionId(proposition),
-            }
+            let proposition = match atom_slots[usize::try_from(slot)
+                .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?]
+            .source_proposition()
+            {
+                Some(proposition) => proposition,
+                None => PropositionId(
+                    u32::try_from(slot)
+                        .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?,
+                ),
+            };
+            NodeKind::Proposition { proposition }
         }
         DiscreteNodeKind::Not { operand: child } => NodeKind::Not {
             operand: operand(child)?,
@@ -632,6 +761,152 @@ fn legacy_node(
     Ok(Node::new(kind))
 }
 
+#[cfg(feature = "alloc")]
+fn infinite_interval(
+    value: DiscreteInterval,
+    row: u64,
+) -> Result<super::infinite::TemporalInterval, DiscreteExportError> {
+    let start =
+        u32::try_from(value.start).map_err(|_| DiscreteExportError::WideIntervalEndpoint {
+            row,
+            endpoint: value.start,
+        })?;
+    match value.end {
+        Some(end) => {
+            let end = u32::try_from(end)
+                .map_err(|_| DiscreteExportError::WideIntervalEndpoint { row, endpoint: end })?;
+            let interval = Interval::new(start, end)
+                .map_err(|_| DiscreteExportError::InvertedInterval { row })?;
+            Ok(super::infinite::TemporalInterval::Closed(interval))
+        }
+        None => Ok(super::infinite::TemporalInterval::Unbounded(
+            super::infinite::UnboundedInterval::new(start),
+        )),
+    }
+}
+
+#[cfg(feature = "alloc")]
+fn infinite_node(
+    node: DiscreteNode,
+    atom_slots: &[DiscreteAtomSlot],
+) -> Result<super::infinite::InfiniteNode, DiscreteExportError> {
+    use super::infinite::InfiniteNodeKind as Kind;
+
+    let row = node.occurrence_index;
+    let operand = |value| node_id(value, row);
+    let convert_interval = |value| infinite_interval(value, row);
+    let kind = match node.kind {
+        DiscreteNodeKind::False => Kind::False,
+        DiscreteNodeKind::True => Kind::True,
+        DiscreteNodeKind::Atom { slot } => {
+            atom_slots
+                .get(
+                    usize::try_from(slot)
+                        .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?,
+                )
+                .ok_or(DiscreteExportError::AtomSlotOutOfRange { row, slot })?;
+            let proposition = match atom_slots[usize::try_from(slot)
+                .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?]
+            .source_proposition()
+            {
+                Some(proposition) => proposition,
+                None => PropositionId(
+                    u32::try_from(slot)
+                        .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?,
+                ),
+            };
+            Kind::Proposition { proposition }
+        }
+        DiscreteNodeKind::Not { operand: child } => Kind::Not {
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::And { left, right } => Kind::And {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Or { left, right } => Kind::Or {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Implies { left, right } => Kind::Implies {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Equivalent { left, right } => Kind::Equivalent {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Future {
+            interval,
+            operand: child,
+        } => Kind::Future {
+            interval: convert_interval(interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Globally {
+            interval,
+            operand: child,
+        } => Kind::Globally {
+            interval: convert_interval(interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Until {
+            interval,
+            left,
+            right,
+        } => Kind::Until {
+            interval: convert_interval(interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Release {
+            interval,
+            left,
+            right,
+        } => Kind::Release {
+            interval: convert_interval(interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Once {
+            interval,
+            operand: child,
+        } => Kind::Once {
+            interval: convert_interval(interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Historically {
+            interval,
+            operand: child,
+        } => Kind::Historically {
+            interval: convert_interval(interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::StrongPrevious { operand: child } => Kind::StrongPrevious {
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Since {
+            interval,
+            left,
+            right,
+        } => Kind::Since {
+            interval: convert_interval(interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Triggered {
+            interval,
+            left,
+            right,
+        } => Kind::Triggered {
+            interval: convert_interval(interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+    };
+    Ok(super::infinite::InfiniteNode::new(kind))
+}
+
 /// Typed refusal returned when a borrowed discrete graph is invalid or over budget.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
@@ -652,6 +927,10 @@ pub enum DiscreteGraphError {
     WorkLimitExceeded { work: u64, limit: u64 },
     /// A node's occurrence identity does not match its row.
     OccurrenceOrder { row: u64, occurrence: u64 },
+    /// Legacy proposition metadata is present on only some slots.
+    MixedLegacyAtomMetadata,
+    /// Retained source proposition IDs are not strictly ordered and unique.
+    LegacyAtomMetadataNotOrdered,
     /// An atom slot does not identify an entry in the supplied slot table.
     AtomSlotOutOfRange {
         node: u64,
@@ -696,6 +975,11 @@ impl fmt::Display for DiscreteGraphError {
                 formatter,
                 "occurrence identity {occurrence} does not match graph row {row}"
             ),
+            Self::MixedLegacyAtomMetadata => {
+                formatter.write_str("legacy proposition metadata must cover every atom slot")
+            }
+            Self::LegacyAtomMetadataNotOrdered => formatter
+                .write_str("legacy proposition metadata must be unique and strictly ordered"),
             Self::AtomSlotOutOfRange {
                 node,
                 slot,
@@ -729,7 +1013,7 @@ impl fmt::Display for DiscreteGraphError {
 
 /// Typed refusal when an execution graph cannot be represented by an older edition.
 #[cfg(feature = "alloc")]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DiscreteExportError {
     /// The selected old edition cannot represent the execution profile.
@@ -739,20 +1023,27 @@ pub enum DiscreteExportError {
         /// Requested legacy edition.
         edition: super::document::FormulaSchemaVersion,
     },
+    /// The unbounded edition requires the infinite-trace execution profile.
+    InfiniteProfileRequired {
+        /// Supplied profile.
+        actual: DiscreteProfile,
+    },
     /// A wide node index cannot be represented by the old u32 identity.
     WideIndex { row: u64, value: u64 },
     /// The old interval vocabulary requires a finite upper endpoint.
     OpenUpperInterval { row: u64 },
+    /// Reservation for the converted node table was refused.
+    AllocationFailure { requested_bytes: usize },
     /// An interval endpoint cannot be represented by the old u32 interval.
     WideIntervalEndpoint { row: u64, endpoint: u64 },
     /// The interval is inverted.
     InvertedInterval { row: u64 },
     /// An atom slot does not resolve in the graph's slot table.
     AtomSlotOutOfRange { row: u64, slot: u64 },
-    /// A proposition identity cannot be represented by the old u32 identity.
-    WideAtomIdentity { row: u64, value: u64 },
     /// The converted document failed its existing admission checks.
     DocumentValidation(FormulaError),
+    /// The converted unbounded document failed its existing admission checks.
+    InfiniteDocumentValidation(InfiniteFormulaError),
 }
 
 #[cfg(feature = "alloc")]
@@ -765,6 +1056,11 @@ impl fmt::Display for DiscreteExportError {
                 profile.as_str(),
                 edition.as_str()
             ),
+            Self::InfiniteProfileRequired { actual } => write!(
+                formatter,
+                "{} cannot be represented by the unbounded formula edition",
+                actual.as_str()
+            ),
             Self::WideIndex { row, value } => {
                 write!(formatter, "node index {value} at row {row} exceeds u32")
             }
@@ -774,6 +1070,10 @@ impl fmt::Display for DiscreteExportError {
                     "open upper interval at row {row} is not representable"
                 )
             }
+            Self::AllocationFailure { requested_bytes } => write!(
+                formatter,
+                "cannot reserve {requested_bytes} bytes for the legacy document"
+            ),
             Self::WideIntervalEndpoint { row, endpoint } => write!(
                 formatter,
                 "interval endpoint {endpoint} at row {row} exceeds u32"
@@ -784,10 +1084,8 @@ impl fmt::Display for DiscreteExportError {
             Self::AtomSlotOutOfRange { row, slot } => {
                 write!(formatter, "atom slot {slot} at row {row} is not present")
             }
-            Self::WideAtomIdentity { row, value } => {
-                write!(formatter, "atom identity {value} at row {row} exceeds u32")
-            }
             Self::DocumentValidation(error) => error.fmt(formatter),
+            Self::InfiniteDocumentValidation(error) => error.fmt(formatter),
         }
     }
 }

@@ -1,7 +1,7 @@
 use tl_syntax::{
-    AtomSlotIdentity, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput, DiscreteGraphLimits,
-    DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind, DiscreteProfile,
-    PreparedFormulaIdentity, PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
+    AtomSlotIdentity, DiscreteAtomSlot, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput,
+    DiscreteGraphLimits, DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind,
+    DiscreteProfile, PreparedFormulaIdentity, PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
 
 fn limits() -> DiscreteGraphLimits {
@@ -18,6 +18,10 @@ fn row(occurrence_index: u64, subformula: u64, kind: DiscreteNodeKind) -> Discre
         subformula: PreparedSubformulaIdentity::new(subformula),
         kind,
     }
+}
+
+fn atom_slot(value: u64) -> DiscreteAtomSlot {
+    DiscreteAtomSlot::new(AtomSlotIdentity::new(value))
 }
 
 #[test]
@@ -37,7 +41,7 @@ fn borrowed_graph_preserves_wide_bounds_and_host_identities() {
             },
         ),
     ];
-    let atom_slots = [AtomSlotIdentity::new(u64::MAX)];
+    let atom_slots = [atom_slot(u64::MAX)];
     let view = DiscreteGraphView::new(
         DiscreteGraphInput {
             edition: DISCRETE_GRAPH_V1,
@@ -68,6 +72,59 @@ fn borrowed_graph_preserves_wide_bounds_and_host_identities() {
             operand: 0,
         }
     );
+}
+
+#[test]
+// Trace: FR-292-AC-5, FR-292-AC-6
+fn repeated_atoms_keep_distinct_occurrences_when_the_slot_is_shared_or_remapped() {
+    let slots = [atom_slot(10), atom_slot(20)];
+    let shared_nodes = [
+        row(0, 7, DiscreteNodeKind::Atom { slot: 0 }),
+        row(1, 7, DiscreteNodeKind::Atom { slot: 0 }),
+        row(2, 8, DiscreteNodeKind::And { left: 0, right: 1 }),
+    ];
+    let shared = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Closed { last: 0 },
+            root: 2,
+            prepared_formula: PreparedFormulaIdentity::new(9),
+            nodes: &shared_nodes,
+            atom_slots: &slots,
+        },
+        limits(),
+    )
+    .expect("shared slot graph validates");
+    assert_eq!(shared.nodes()[0].occurrence_index, 0);
+    assert_eq!(shared.nodes()[1].occurrence_index, 1);
+    assert_eq!(shared.nodes()[0].subformula, shared.nodes()[1].subformula);
+
+    let remapped_nodes = [
+        shared_nodes[0],
+        row(1, 22, DiscreteNodeKind::Atom { slot: 1 }),
+        shared_nodes[2],
+    ];
+    let remapped = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Closed { last: 0 },
+            root: 2,
+            prepared_formula: PreparedFormulaIdentity::new(9),
+            nodes: &remapped_nodes,
+            atom_slots: &slots,
+        },
+        limits(),
+    )
+    .expect("remapped slot graph validates");
+    assert_eq!(remapped.nodes()[0].occurrence_index, 0);
+    assert_eq!(remapped.nodes()[1].occurrence_index, 1);
+    assert_ne!(
+        remapped.nodes()[0].subformula,
+        remapped.nodes()[1].subformula
+    );
+    assert_eq!(remapped.nodes()[1].kind, DiscreteNodeKind::Atom { slot: 1 });
 }
 
 #[test]
@@ -172,9 +229,7 @@ fn graph_checks_edition_intervals_slots_and_caller_limits() {
 // Trace: FR-292-AC-4, FR-292-AC-5
 fn graph_keeps_sixty_five_distinct_atom_slots_with_bounded_iterative_validation() {
     for slot_count in [63_u64, 64, 65] {
-        let atom_slots = (0..slot_count)
-            .map(AtomSlotIdentity::new)
-            .collect::<Vec<_>>();
+        let atom_slots = (0..slot_count).map(atom_slot).collect::<Vec<_>>();
         let nodes = (0..slot_count)
             .map(|index| row(index, 7, DiscreteNodeKind::Atom { slot: index }))
             .collect::<Vec<_>>();
@@ -189,6 +244,7 @@ fn graph_keeps_sixty_five_distinct_atom_slots_with_bounded_iterative_validation(
         };
         let wide_limits = DiscreteGraphLimits {
             max_nodes: 65,
+            max_work: 200,
             ..limits()
         };
         let view = DiscreteGraphView::new(input, wide_limits)
@@ -250,7 +306,7 @@ fn mixed_finite_profile_preserves_nested_directions_and_open_upper_bounds() {
             },
         ),
     ];
-    let atom_slots = [AtomSlotIdentity::new(19)];
+    let atom_slots = [atom_slot(19)];
     let input = DiscreteGraphInput {
         edition: DISCRETE_GRAPH_V1,
         profile: DiscreteProfile::MixedFiniteV1.as_str(),
@@ -312,7 +368,7 @@ fn deeply_nested_graph_uses_bounded_iterative_validation() {
 fn export_preserves_supported_v1_and_v2_graphs_and_refuses_unrepresentable_values() {
     use tl_syntax::{DiscreteExportError, FormulaSchemaVersion};
 
-    let slots = [AtomSlotIdentity::new(17)];
+    let slots = [atom_slot(17)];
     let future_nodes = [
         row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
         row(
@@ -348,7 +404,7 @@ fn export_preserves_supported_v1_and_v2_graphs_and_refuses_unrepresentable_value
     assert_eq!(
         exported.nodes()[0].kind,
         tl_syntax::NodeKind::Proposition {
-            proposition: tl_syntax::PropositionId(17),
+            proposition: tl_syntax::PropositionId(0),
         }
     );
 
@@ -383,6 +439,73 @@ fn export_preserves_supported_v1_and_v2_graphs_and_refuses_unrepresentable_value
         open.to_formula_document(FormulaSchemaVersion::V1),
         Err(DiscreteExportError::OpenUpperInterval { row: 1 })
     ));
+
+    let wide_nodes = [
+        row(0, 1, DiscreteNodeKind::True),
+        row(
+            1,
+            2,
+            DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(u64::from(u32::MAX) + 1),
+                },
+                operand: 0,
+            },
+        ),
+    ];
+    let wide = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Closed { last: u64::MAX },
+            root: 1,
+            prepared_formula: PreparedFormulaIdentity::new(9),
+            nodes: &wide_nodes,
+            atom_slots: &[],
+        },
+        limits(),
+    )
+    .expect("wide interval graph is valid");
+    assert!(matches!(
+        wide.to_formula_document(FormulaSchemaVersion::V1),
+        Err(DiscreteExportError::WideIntervalEndpoint { .. })
+    ));
+
+    let duplicate_labels = [atom_slot(55), atom_slot(55)];
+    let distinct_slot_nodes = [
+        row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
+        row(1, 2, DiscreteNodeKind::Atom { slot: 1 }),
+        row(2, 3, DiscreteNodeKind::And { left: 0, right: 1 }),
+    ];
+    let distinct_slots = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Closed { last: 0 },
+            root: 2,
+            prepared_formula: PreparedFormulaIdentity::new(8),
+            nodes: &distinct_slot_nodes,
+            atom_slots: &duplicate_labels,
+        },
+        limits(),
+    )
+    .expect("separate slots may carry equal opaque labels");
+    let exported = distinct_slots
+        .to_formula_document(FormulaSchemaVersion::V1)
+        .expect("dense slot ordinals preserve distinct propositions");
+    assert_eq!(
+        exported.nodes()[0].kind,
+        tl_syntax::NodeKind::Proposition {
+            proposition: tl_syntax::PropositionId(0),
+        }
+    );
+    assert_eq!(
+        exported.nodes()[1].kind,
+        tl_syntax::NodeKind::Proposition {
+            proposition: tl_syntax::PropositionId(1),
+        }
+    );
 
     let past_nodes = [
         row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
@@ -440,4 +563,121 @@ fn export_preserves_supported_v1_and_v2_graphs_and_refuses_unrepresentable_value
         mixed.to_formula_document(FormulaSchemaVersion::V1),
         Err(DiscreteExportError::ProfileNotRepresentable { .. })
     ));
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+// Trace: FR-292-AC-3, FR-292-AC-5, FR-292-AC-6
+fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
+    use tl_syntax::{
+        DiscreteAtomBinding, FormulaDocument, FormulaSchemaVersion, InfiniteClock,
+        InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, Interval, Node, NodeId, NodeKind,
+        OwnedDiscreteGraph, PropositionId, SemanticProfile, TemporalInterval, UnboundedInterval,
+    };
+
+    let limits = DiscreteGraphLimits {
+        max_nodes: 16,
+        max_atom_slots: 4,
+        max_work: 32,
+    };
+    let atom_bindings = [DiscreteAtomBinding {
+        proposition: PropositionId(7),
+        identity: AtomSlotIdentity::new(700),
+    }];
+    let subformulas = [
+        PreparedSubformulaIdentity::new(10),
+        PreparedSubformulaIdentity::new(11),
+    ];
+    let finite_v1 = FormulaDocument::new(
+        SemanticProfile::ClosedTraceV1,
+        NodeId(1),
+        vec![
+            Node::new(NodeKind::Proposition {
+                proposition: PropositionId(7),
+            }),
+            Node::new(NodeKind::Future {
+                interval: Interval::new(0, 2).expect("ordered test interval"),
+                operand: NodeId(0),
+            }),
+        ],
+    )
+    .expect("valid v1 source");
+    let lifted = OwnedDiscreteGraph::from_formula_document(
+        &finite_v1,
+        DiscreteExtent::Closed { last: 2 },
+        PreparedFormulaIdentity::new(1),
+        &subformulas,
+        &atom_bindings,
+        limits,
+    )
+    .expect("v1 source lifts with host identity metadata");
+    let round_trip = lifted
+        .view(limits)
+        .expect("lifted v1 graph validates")
+        .to_formula_document(FormulaSchemaVersion::V1)
+        .expect("v1 source exports");
+    assert_eq!(round_trip.semantic_view(), finite_v1.semantic_view());
+
+    let finite_v2 = FormulaDocument::new_v2(
+        SemanticProfile::OriginCompleteHistoryV1,
+        NodeId(1),
+        vec![
+            Node::new(NodeKind::Proposition {
+                proposition: PropositionId(7),
+            }),
+            Node::new(NodeKind::Once {
+                interval: Interval::new(0, 2).expect("ordered test interval"),
+                operand: NodeId(0),
+            }),
+        ],
+    )
+    .expect("valid v2 source");
+    let lifted = OwnedDiscreteGraph::from_formula_document(
+        &finite_v2,
+        DiscreteExtent::Closed { last: 2 },
+        PreparedFormulaIdentity::new(12),
+        &subformulas,
+        &atom_bindings,
+        limits,
+    )
+    .expect("v2 source lifts with host identity metadata");
+    let round_trip = lifted
+        .view(limits)
+        .expect("lifted v2 graph validates")
+        .to_formula_document(FormulaSchemaVersion::V2)
+        .expect("v2 source exports");
+    assert_eq!(round_trip.semantic_view(), finite_v2.semantic_view());
+
+    let infinite_source = InfiniteFormulaDocument::new(
+        SemanticProfile::InfiniteTraceV1,
+        InfiniteClock::EventPosition,
+        NodeId(1),
+        vec![
+            InfiniteNode::new(InfiniteNodeKind::Proposition {
+                proposition: PropositionId(7),
+            }),
+            InfiniteNode::new(InfiniteNodeKind::Future {
+                interval: TemporalInterval::Unbounded(UnboundedInterval::new(1)),
+                operand: NodeId(0),
+            }),
+        ],
+    )
+    .expect("valid unbounded source");
+    let unbounded = OwnedDiscreteGraph::from_infinite_document(
+        &infinite_source,
+        DiscreteExtent::Open { origin: 0 },
+        PreparedFormulaIdentity::new(2),
+        &subformulas,
+        &atom_bindings,
+        limits,
+    )
+    .expect("unbounded source lifts with host identity metadata");
+    let unbounded_round_trip = unbounded
+        .view(limits)
+        .expect("lifted unbounded graph validates")
+        .to_infinite_document(InfiniteClock::EventPosition)
+        .expect("unbounded source exports");
+    assert_eq!(unbounded_round_trip.clock(), infinite_source.clock());
+    assert_eq!(unbounded_round_trip.root(), infinite_source.root());
+    assert_eq!(unbounded_round_trip.nodes(), infinite_source.nodes());
 }
