@@ -687,9 +687,10 @@ fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
         .expect("unbounded source exports");
     assert_eq!(unbounded_round_trip.clock(), infinite_source.clock());
     assert_eq!(unbounded_round_trip.root(), infinite_source.root());
-    assert_eq!(
-        unbounded_round_trip.nodes()[0].kind,
-        infinite_source.nodes()[0].kind
-    );
+    assert!(unbounded_round_trip
+        .nodes()
+        .iter()
+        .map(|node| node.kind)
+        .eq(infinite_source.nodes().iter().map(|node| node.kind)));
     assert_eq!(unbounded_round_trip.nodes()[0].span, None);
 }
