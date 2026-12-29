@@ -25,8 +25,8 @@ replacement wire edition, parser, evaluator, or source-authority record.
 
 - A borrowed graph edition tag and validated discrete profile identity.
 - A closed extent or an open extent with an explicit lower origin.
-- A root node, topologically ordered node rows, atom-slot rows, interval
-  endpoints, and explicit counted-edge rules.
+- A root node, topologically ordered node rows, atom-slot rows, and interval
+  endpoints, including an optional upper interval endpoint.
 - A caller-owned prepared formula identity and one opaque subformula identity
   per node row. These identify immutable prepared structure across bindings;
   they are distinct from occurrence rows, atom slots, and FSL owner identities.
@@ -46,11 +46,16 @@ replacement wire edition, parser, evaluator, or source-authority record.
 
 The v1 view SHALL define one unambiguous node vocabulary for Boolean and
 bounded discrete temporal operators and SHALL retain `u64` interval endpoints,
-closed/open extent, explicit root, atom slots, and counted-edge metadata. The
-v1 validator SHALL validate every child, root, atom slot, and interval
-before returning a view. The validator SHALL use an explicit stack or an equivalent bounded
-iterative walk and SHALL not allocate when invoked through the borrowed
-default-feature API.
+closed/open extent, explicit root, and atom slots. An absent upper interval
+endpoint means the interval is open above; it is distinct from a closed
+`u64::MAX` endpoint. The internal mixed-finite profile admits both temporal
+directions without claiming correspondence to an existing wire edition or FSL
+owner profile. The v1 validator SHALL validate every child, root, atom slot,
+and interval before returning a view. The validator SHALL use an explicit
+stack or an equivalent bounded iterative walk and SHALL not allocate when
+invoked through the borrowed default-feature API. Counted-position bits belong
+to arriving observation edges in the prepared execution plan (FR-043), not to
+formula AST child edges.
 
 The graph SHALL treat atom slots as opaque caller identities. Structural equality,
 equal propositions, equal text, or equal graph fragments SHALL NOT mint an
@@ -79,12 +84,12 @@ wrap, or silently select another profile.
 
 | ID | Criteria | Verification |
 |---|---|---|
-| FR-292-AC-1 | A well-formed graph in each admitted profile validates from borrowed input and preserves its exact root, topological node order, atom slots, interval endpoints, extent, and counted-edge data. | Test |
+| FR-292-AC-1 | A well-formed graph in each admitted profile validates from borrowed input and preserves its exact root, topological node order, atom slots, interval endpoints, and extent. | Test |
 | FR-292-AC-2 | Missing, reordered, stale, out-of-range, cyclic, or non-topological references and unknown edition/profile identities return a typed refusal before a validated view is exposed. | Test |
-| FR-292-AC-3 | Closed and open extents, `u32::MAX`, `u32::MAX + 1`, `u64::MAX`, and checked overflow cases are distinguished exactly; no u64 value is truncated into formula-v1 or formula-v2. | Test |
+| FR-292-AC-3 | Closed and open extents and intervals, `u32::MAX`, `u32::MAX + 1`, `u64::MAX`, and checked overflow cases are distinguished exactly; no u64 value is truncated into formula-v1 or formula-v2. | Test |
 | FR-292-AC-4 | Graphs with 63, 64, and 65 atom slots and deeply nested valid nodes validate or refuse only at their supplied limits, without recursive stack growth or hidden allocation in the default borrowed API. | Test |
 | FR-292-AC-5 | Distinct occurrence rows remain distinct while caller-supplied equal subformula identities and atom slots are preserved exactly for preparation-time sharing; changing either mapping changes only that opaque mapping, and no TL shape or structural equality asserts an FSL claim or source binding. | Test |
-| FR-292-AC-6 | Prepared formula and subformula identities survive preparation unchanged; incomplete or out-of-order identity rows are refused, and source/package constructors produce the same identity mapping for the same checked graph/profile cohort. | Test |
+| FR-292-AC-6 | Prepared formula and subformula identities survive validation unchanged; out-of-order occurrence rows, malformed child references, and unknown profile identities are refused. Source/package identity equality is verified at the shared construction boundary in IT-020. | Test |
 | FR-292-AC-7 | The default feature remains no_std, allocation-free, dependency-free, and unsafe-free for this view; owned and serde encodings remain behind their existing feature boundaries. | Test |
 
 ## Dependencies

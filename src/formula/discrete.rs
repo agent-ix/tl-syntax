@@ -1,10 +1,72 @@
 //! Borrowed, wide-index execution graphs for discrete temporal formulas.
 
+#[cfg(feature = "alloc")]
+use super::graph::{FormulaError, Interval, Node, NodeId, NodeKind, PropositionId};
 use super::profile::{SemanticProfile, TemporalFamily};
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 use core::fmt;
 
 /// Stable edition identifier for the borrowed discrete graph interface.
 pub const DISCRETE_GRAPH_V1: &str = "tl-syntax.discrete-graph/v1";
+
+/// Execution profile accepted by the wide graph boundary.
+///
+/// `MixedFiniteV1` is an internal execution profile. It does not assert a
+/// correspondence with any existing owner or wire profile.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum DiscreteProfile {
+    /// Complete finite trace with future operators only.
+    ClosedTraceV1,
+    /// Online prefix with future operators only.
+    OnlinePrefixV1,
+    /// Origin-complete finite history with past operators only.
+    OriginCompleteHistoryV1,
+    /// Finite execution profile admitting nested future and past operators.
+    MixedFiniteV1,
+    /// Infinite discrete trace profile admitting both temporal directions.
+    InfiniteTraceV1,
+}
+
+impl DiscreteProfile {
+    /// Parses a stable profile identity admitted by the graph edition.
+    pub fn parse(value: &str) -> Option<Self> {
+        DiscreteProfile::ALL
+            .into_iter()
+            .find(|profile| profile.as_str() == value)
+    }
+
+    /// Every profile admitted by this graph edition.
+    pub const ALL: [Self; 5] = [
+        Self::ClosedTraceV1,
+        Self::OnlinePrefixV1,
+        Self::OriginCompleteHistoryV1,
+        Self::MixedFiniteV1,
+        Self::InfiniteTraceV1,
+    ];
+
+    /// Returns the stable execution-profile identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClosedTraceV1 => "mltl.closed-trace/v1",
+            Self::OnlinePrefixV1 => "mltl.online-prefix/v1",
+            Self::OriginCompleteHistoryV1 => "mltl.origin-complete-history/v1",
+            Self::MixedFiniteV1 => "tl-syntax.mixed-finite/v1",
+            Self::InfiniteTraceV1 => "mltl.infinite-trace/v1",
+        }
+    }
+}
+
+impl From<SemanticProfile> for DiscreteProfile {
+    fn from(profile: SemanticProfile) -> Self {
+        match profile {
+            SemanticProfile::ClosedTraceV1 => Self::ClosedTraceV1,
+            SemanticProfile::OnlinePrefixV1 => Self::OnlinePrefixV1,
+            SemanticProfile::OriginCompleteHistoryV1 => Self::OriginCompleteHistoryV1,
+            SemanticProfile::InfiniteTraceV1 => Self::InfiniteTraceV1,
+        }
+    }
+}
 
 /// Opaque identity assigned by the host to one prepared formula.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -60,7 +122,7 @@ pub struct DiscreteInterval {
     /// Inclusive lower endpoint.
     pub start: u64,
     /// Inclusive upper endpoint.
-    pub end: u64,
+    pub end: Option<u64>,
 }
 
 /// Whether the graph is closed or starts at an explicit open-prefix origin.
@@ -70,15 +132,6 @@ pub enum DiscreteExtent {
     Closed { last: u64 },
     /// Open extent with an explicit first position.
     Open { origin: u64 },
-}
-
-/// Explicit per-edge counted-position policy. Unused edge bits must be false.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct CountedEdgeMask {
-    /// Whether the first child edge contributes a counted position.
-    pub first: bool,
-    /// Whether the second child edge contributes a counted position.
-    pub second: bool,
 }
 
 /// One discrete Boolean or temporal operator in the wide graph vocabulary.
@@ -215,8 +268,6 @@ pub struct DiscreteNode {
     pub subformula: PreparedSubformulaIdentity,
     /// Operator and wide child or atom-slot indices.
     pub kind: DiscreteNodeKind,
-    /// Counted-position policy for the present child edges.
-    pub counted_edges: CountedEdgeMask,
 }
 
 /// Caller-supplied work and table limits for graph validation.
@@ -236,7 +287,7 @@ pub struct DiscreteGraphInput<'a> {
     /// Versioned graph edition tag.
     pub edition: &'a str,
     /// Admitted semantic profile.
-    pub profile: SemanticProfile,
+    pub profile: &'a str,
     /// Closed or open graph extent.
     pub extent: DiscreteExtent,
     /// Root node row.
@@ -253,6 +304,7 @@ pub struct DiscreteGraphInput<'a> {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DiscreteGraphView<'a> {
     input: DiscreteGraphInput<'a>,
+    profile: DiscreteProfile,
 }
 
 impl<'a> DiscreteGraphView<'a> {
@@ -264,6 +316,8 @@ impl<'a> DiscreteGraphView<'a> {
         if input.edition != DISCRETE_GRAPH_V1 {
             return Err(DiscreteGraphError::UnknownEdition);
         }
+        let profile =
+            DiscreteProfile::parse(input.profile).ok_or(DiscreteGraphError::UnknownProfile)?;
         let node_count =
             u64::try_from(input.nodes.len()).map_err(|_| DiscreteGraphError::CountOverflow)?;
         let atom_count =
@@ -316,7 +370,7 @@ impl<'a> DiscreteGraphView<'a> {
                 }
             }
             if let Some(interval) = node.kind.interval() {
-                if interval.start > interval.end {
+                if interval.end.is_some_and(|end| interval.start > end) {
                     return Err(DiscreteGraphError::InvertedInterval {
                         node: expected_index,
                         start: interval.start,
@@ -325,29 +379,22 @@ impl<'a> DiscreteGraphView<'a> {
                 }
             }
             if let Some(family) = node.kind.temporal_family() {
-                let compatible = match input.profile {
-                    SemanticProfile::ClosedTraceV1 | SemanticProfile::OnlinePrefixV1 => {
+                let compatible = match profile {
+                    DiscreteProfile::ClosedTraceV1 | DiscreteProfile::OnlinePrefixV1 => {
                         family == TemporalFamily::Future
                     }
-                    SemanticProfile::OriginCompleteHistoryV1 => family == TemporalFamily::Past,
-                    SemanticProfile::InfiniteTraceV1 => true,
+                    DiscreteProfile::OriginCompleteHistoryV1 => family == TemporalFamily::Past,
+                    DiscreteProfile::MixedFiniteV1 | DiscreteProfile::InfiniteTraceV1 => true,
                 };
                 if !compatible {
                     return Err(DiscreteGraphError::ProfileIncompatibleNode {
-                        profile: input.profile,
+                        profile,
                         node: expected_index,
                         family,
                     });
                 }
             }
             let operands = node.kind.operands();
-            if (operands[0].is_none() && node.counted_edges.first)
-                || (operands[1].is_none() && node.counted_edges.second)
-            {
-                return Err(DiscreteGraphError::CountedEdgeWithoutOperand {
-                    node: expected_index,
-                });
-            }
             for operand in operands.into_iter().flatten() {
                 work = work
                     .checked_add(1)
@@ -367,12 +414,12 @@ impl<'a> DiscreteGraphView<'a> {
             }
         }
 
-        Ok(Self { input })
+        Ok(Self { input, profile })
     }
 
-    /// Returns the admitted semantic profile.
-    pub const fn profile(self) -> SemanticProfile {
-        self.input.profile
+    /// Returns the exact admitted execution profile, including internal profiles.
+    pub const fn profile(self) -> DiscreteProfile {
+        self.profile
     }
 
     /// Returns the exact closed or open extent.
@@ -399,6 +446,190 @@ impl<'a> DiscreteGraphView<'a> {
     pub const fn atom_slots(self) -> &'a [AtomSlotIdentity] {
         self.input.atom_slots
     }
+
+    /// Exports representable graphs as existing formula-v1 or formula-v2 documents.
+    ///
+    /// This conversion is available only with `alloc`. It refuses profiles,
+    /// bounds, proposition identities, and indices that the selected edition
+    /// cannot represent. It never narrows a `u64` value.
+    #[cfg(feature = "alloc")]
+    pub fn to_formula_document(
+        self,
+        edition: super::document::FormulaSchemaVersion,
+    ) -> Result<super::document::FormulaDocument, DiscreteExportError> {
+        let semantic_profile = match self.profile {
+            DiscreteProfile::ClosedTraceV1 => SemanticProfile::ClosedTraceV1,
+            DiscreteProfile::OnlinePrefixV1 => SemanticProfile::OnlinePrefixV1,
+            DiscreteProfile::OriginCompleteHistoryV1 => {
+                if edition == super::document::FormulaSchemaVersion::V1 {
+                    return Err(DiscreteExportError::ProfileNotRepresentable {
+                        profile: self.profile,
+                        edition,
+                    });
+                }
+                SemanticProfile::OriginCompleteHistoryV1
+            }
+            DiscreteProfile::MixedFiniteV1 | DiscreteProfile::InfiniteTraceV1 => {
+                return Err(DiscreteExportError::ProfileNotRepresentable {
+                    profile: self.profile,
+                    edition,
+                });
+            }
+        };
+        let root = node_id(self.input.root, self.input.root)?;
+        let mut nodes = Vec::with_capacity(self.input.nodes.len());
+        for node in self.input.nodes {
+            nodes.push(legacy_node(*node, self.input.atom_slots)?);
+        }
+        let result = match edition {
+            super::document::FormulaSchemaVersion::V1 => {
+                super::document::FormulaDocument::new(semantic_profile, root, nodes)
+            }
+            super::document::FormulaSchemaVersion::V2 => {
+                super::document::FormulaDocument::new_v2(semantic_profile, root, nodes)
+            }
+        };
+        result.map_err(DiscreteExportError::DocumentValidation)
+    }
+}
+
+#[cfg(feature = "alloc")]
+fn node_id(value: u64, row: u64) -> Result<NodeId, DiscreteExportError> {
+    u32::try_from(value)
+        .map(NodeId)
+        .map_err(|_| DiscreteExportError::WideIndex { row, value })
+}
+
+#[cfg(feature = "alloc")]
+fn interval(value: DiscreteInterval, row: u64) -> Result<Interval, DiscreteExportError> {
+    let end = value
+        .end
+        .ok_or(DiscreteExportError::OpenUpperInterval { row })?;
+    let start =
+        u32::try_from(value.start).map_err(|_| DiscreteExportError::WideIntervalEndpoint {
+            row,
+            endpoint: value.start,
+        })?;
+    let end = u32::try_from(end)
+        .map_err(|_| DiscreteExportError::WideIntervalEndpoint { row, endpoint: end })?;
+    Interval::new(start, end).map_err(|_| DiscreteExportError::InvertedInterval { row })
+}
+
+#[cfg(feature = "alloc")]
+fn legacy_node(
+    node: DiscreteNode,
+    atom_slots: &[AtomSlotIdentity],
+) -> Result<Node, DiscreteExportError> {
+    let row = node.occurrence_index;
+    let operand = |value| node_id(value, row);
+    let bounds = |value| interval(value, row);
+    let kind = match node.kind {
+        DiscreteNodeKind::False => NodeKind::False,
+        DiscreteNodeKind::True => NodeKind::True,
+        DiscreteNodeKind::Atom { slot } => {
+            let slot_index = usize::try_from(slot)
+                .map_err(|_| DiscreteExportError::WideIndex { row, value: slot })?;
+            let identity = atom_slots
+                .get(slot_index)
+                .ok_or(DiscreteExportError::AtomSlotOutOfRange { row, slot })?;
+            let proposition = u32::try_from(identity.value()).map_err(|_| {
+                DiscreteExportError::WideAtomIdentity {
+                    row,
+                    value: identity.value(),
+                }
+            })?;
+            NodeKind::Proposition {
+                proposition: PropositionId(proposition),
+            }
+        }
+        DiscreteNodeKind::Not { operand: child } => NodeKind::Not {
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::And { left, right } => NodeKind::And {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Or { left, right } => NodeKind::Or {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Implies { left, right } => NodeKind::Implies {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Equivalent { left, right } => NodeKind::Equivalent {
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Future {
+            interval: temporal_interval,
+            operand: child,
+        } => NodeKind::Future {
+            interval: bounds(temporal_interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Globally {
+            interval: temporal_interval,
+            operand: child,
+        } => NodeKind::Globally {
+            interval: bounds(temporal_interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Until {
+            interval: temporal_interval,
+            left,
+            right,
+        } => NodeKind::Until {
+            interval: bounds(temporal_interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Release {
+            interval: temporal_interval,
+            left,
+            right,
+        } => NodeKind::Release {
+            interval: bounds(temporal_interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Once {
+            interval: temporal_interval,
+            operand: child,
+        } => NodeKind::Once {
+            interval: bounds(temporal_interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Historically {
+            interval: temporal_interval,
+            operand: child,
+        } => NodeKind::Historically {
+            interval: bounds(temporal_interval)?,
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::StrongPrevious { operand: child } => NodeKind::StrongPrevious {
+            operand: operand(child)?,
+        },
+        DiscreteNodeKind::Since {
+            interval: temporal_interval,
+            left,
+            right,
+        } => NodeKind::Since {
+            interval: bounds(temporal_interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+        DiscreteNodeKind::Triggered {
+            interval: temporal_interval,
+            left,
+            right,
+        } => NodeKind::Triggered {
+            interval: bounds(temporal_interval)?,
+            left: operand(left)?,
+            right: operand(right)?,
+        },
+    };
+    Ok(Node::new(kind))
 }
 
 /// Typed refusal returned when a borrowed discrete graph is invalid or over budget.
@@ -407,6 +638,8 @@ impl<'a> DiscreteGraphView<'a> {
 pub enum DiscreteGraphError {
     /// The graph edition tag is not supported.
     UnknownEdition,
+    /// The graph profile identity is not supported.
+    UnknownProfile,
     /// A count or work calculation overflowed.
     CountOverflow,
     /// The root does not identify a row in the graph.
@@ -426,23 +659,26 @@ pub enum DiscreteGraphError {
         atom_slot_count: u64,
     },
     /// An interval's inclusive lower endpoint exceeds its upper endpoint.
-    InvertedInterval { node: u64, start: u64, end: u64 },
+    InvertedInterval {
+        node: u64,
+        start: u64,
+        end: Option<u64>,
+    },
     /// An operator's temporal family is incompatible with the selected profile.
     ProfileIncompatibleNode {
-        profile: SemanticProfile,
+        profile: DiscreteProfile,
         node: u64,
         family: TemporalFamily,
     },
     /// A child edge does not point to a preceding row.
     OperandNotPreceding { node: u64, operand: u64 },
-    /// A counted-edge bit is set where no child exists.
-    CountedEdgeWithoutOperand { node: u64 },
 }
 
 impl fmt::Display for DiscreteGraphError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownEdition => formatter.write_str("unknown discrete graph edition"),
+            Self::UnknownProfile => formatter.write_str("unknown discrete graph profile"),
             Self::CountOverflow => formatter.write_str("discrete graph count overflow"),
             Self::RootOutOfRange { root, node_count } => {
                 write!(formatter, "root {root} is outside {node_count} node rows")
@@ -471,7 +707,7 @@ impl fmt::Display for DiscreteGraphError {
             Self::InvertedInterval { node, start, end } => {
                 write!(
                     formatter,
-                    "node {node} interval [{start}, {end}] is inverted"
+                    "node {node} interval [{start}, {end:?}] is inverted"
                 )
             }
             Self::ProfileIncompatibleNode {
@@ -487,9 +723,71 @@ impl fmt::Display for DiscreteGraphError {
                 formatter,
                 "node {node} operand {operand} must identify a preceding row"
             ),
-            Self::CountedEdgeWithoutOperand { node } => {
-                write!(formatter, "node {node} counts an absent child edge")
+        }
+    }
+}
+
+/// Typed refusal when an execution graph cannot be represented by an older edition.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
+pub enum DiscreteExportError {
+    /// The selected old edition cannot represent the execution profile.
+    ProfileNotRepresentable {
+        /// Rejected execution profile.
+        profile: DiscreteProfile,
+        /// Requested legacy edition.
+        edition: super::document::FormulaSchemaVersion,
+    },
+    /// A wide node index cannot be represented by the old u32 identity.
+    WideIndex { row: u64, value: u64 },
+    /// The old interval vocabulary requires a finite upper endpoint.
+    OpenUpperInterval { row: u64 },
+    /// An interval endpoint cannot be represented by the old u32 interval.
+    WideIntervalEndpoint { row: u64, endpoint: u64 },
+    /// The interval is inverted.
+    InvertedInterval { row: u64 },
+    /// An atom slot does not resolve in the graph's slot table.
+    AtomSlotOutOfRange { row: u64, slot: u64 },
+    /// A proposition identity cannot be represented by the old u32 identity.
+    WideAtomIdentity { row: u64, value: u64 },
+    /// The converted document failed its existing admission checks.
+    DocumentValidation(FormulaError),
+}
+
+#[cfg(feature = "alloc")]
+impl fmt::Display for DiscreteExportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ProfileNotRepresentable { profile, edition } => write!(
+                formatter,
+                "{} cannot be represented by {}",
+                profile.as_str(),
+                edition.as_str()
+            ),
+            Self::WideIndex { row, value } => {
+                write!(formatter, "node index {value} at row {row} exceeds u32")
             }
+            Self::OpenUpperInterval { row } => {
+                write!(
+                    formatter,
+                    "open upper interval at row {row} is not representable"
+                )
+            }
+            Self::WideIntervalEndpoint { row, endpoint } => write!(
+                formatter,
+                "interval endpoint {endpoint} at row {row} exceeds u32"
+            ),
+            Self::InvertedInterval { row } => {
+                write!(formatter, "interval at row {row} is inverted")
+            }
+            Self::AtomSlotOutOfRange { row, slot } => {
+                write!(formatter, "atom slot {slot} at row {row} is not present")
+            }
+            Self::WideAtomIdentity { row, value } => {
+                write!(formatter, "atom identity {value} at row {row} exceeds u32")
+            }
+            Self::DocumentValidation(error) => error.fmt(formatter),
         }
     }
 }

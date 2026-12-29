@@ -1,7 +1,7 @@
 use tl_syntax::{
-    AtomSlotIdentity, CountedEdgeMask, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput,
-    DiscreteGraphLimits, DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind,
-    PreparedFormulaIdentity, PreparedSubformulaIdentity, SemanticProfile, DISCRETE_GRAPH_V1,
+    AtomSlotIdentity, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput, DiscreteGraphLimits,
+    DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind, DiscreteProfile,
+    PreparedFormulaIdentity, PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
 
 fn limits() -> DiscreteGraphLimits {
@@ -17,7 +17,6 @@ fn row(occurrence_index: u64, subformula: u64, kind: DiscreteNodeKind) -> Discre
         occurrence_index,
         subformula: PreparedSubformulaIdentity::new(subformula),
         kind,
-        counted_edges: CountedEdgeMask::default(),
     }
 }
 
@@ -32,7 +31,7 @@ fn borrowed_graph_preserves_wide_bounds_and_host_identities() {
             DiscreteNodeKind::Future {
                 interval: DiscreteInterval {
                     start: u32::MAX as u64 + 1,
-                    end: u64::MAX,
+                    end: Some(u64::MAX),
                 },
                 operand: 0,
             },
@@ -42,7 +41,7 @@ fn borrowed_graph_preserves_wide_bounds_and_host_identities() {
     let view = DiscreteGraphView::new(
         DiscreteGraphInput {
             edition: DISCRETE_GRAPH_V1,
-            profile: SemanticProfile::ClosedTraceV1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
             extent: DiscreteExtent::Closed { last: u64::MAX },
             root: 1,
             prepared_formula: PreparedFormulaIdentity::new(u64::MAX),
@@ -64,7 +63,7 @@ fn borrowed_graph_preserves_wide_bounds_and_host_identities() {
         DiscreteNodeKind::Future {
             interval: DiscreteInterval {
                 start: u32::MAX as u64 + 1,
-                end: u64::MAX,
+                end: Some(u64::MAX),
             },
             operand: 0,
         }
@@ -77,7 +76,7 @@ fn graph_rejects_stale_order_and_non_topological_references() {
     let wrong_order = [row(1, 7, DiscreteNodeKind::True)];
     let input = DiscreteGraphInput {
         edition: DISCRETE_GRAPH_V1,
-        profile: SemanticProfile::ClosedTraceV1,
+        profile: DiscreteProfile::ClosedTraceV1.as_str(),
         extent: DiscreteExtent::Open { origin: 0 },
         root: 0,
         prepared_formula: PreparedFormulaIdentity::new(4),
@@ -112,7 +111,7 @@ fn graph_checks_edition_intervals_slots_and_caller_limits() {
     let valid = [row(0, 0, DiscreteNodeKind::True)];
     let base = DiscreteGraphInput {
         edition: "tl-syntax.discrete-graph/v2",
-        profile: SemanticProfile::ClosedTraceV1,
+        profile: DiscreteProfile::ClosedTraceV1.as_str(),
         extent: DiscreteExtent::Closed { last: u64::MAX },
         root: 0,
         prepared_formula: PreparedFormulaIdentity::new(1),
@@ -124,13 +123,23 @@ fn graph_checks_edition_intervals_slots_and_caller_limits() {
         Err(DiscreteGraphError::UnknownEdition)
     );
 
+    let unknown_profile = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: "mltl.unrecognized/v1",
+        ..base
+    };
+    assert_eq!(
+        DiscreteGraphView::new(unknown_profile, limits()),
+        Err(DiscreteGraphError::UnknownProfile)
+    );
+
     let invalid_interval = [row(
         0,
         0,
         DiscreteNodeKind::Future {
             interval: DiscreteInterval {
                 start: u64::MAX,
-                end: 0,
+                end: Some(0),
             },
             operand: 0,
         },
@@ -162,46 +171,273 @@ fn graph_checks_edition_intervals_slots_and_caller_limits() {
 #[test]
 // Trace: FR-292-AC-4, FR-292-AC-5
 fn graph_keeps_sixty_five_distinct_atom_slots_with_bounded_iterative_validation() {
-    let atom_slots = core::array::from_fn::<_, 65, _>(|index| {
-        AtomSlotIdentity::new(u64::try_from(index).expect("small test index"))
-    });
-    let nodes = core::array::from_fn::<_, 65, _>(|index| {
+    for slot_count in [63_u64, 64, 65] {
+        let atom_slots = (0..slot_count)
+            .map(AtomSlotIdentity::new)
+            .collect::<Vec<_>>();
+        let nodes = (0..slot_count)
+            .map(|index| row(index, 7, DiscreteNodeKind::Atom { slot: index }))
+            .collect::<Vec<_>>();
+        let input = DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Open { origin: u64::MAX },
+            root: slot_count - 1,
+            prepared_formula: PreparedFormulaIdentity::new(3),
+            nodes: &nodes,
+            atom_slots: &atom_slots,
+        };
+        let wide_limits = DiscreteGraphLimits {
+            max_nodes: 65,
+            ..limits()
+        };
+        let view = DiscreteGraphView::new(input, wide_limits)
+            .expect("63, 64 and 65 rows fit caller limits");
+        assert_eq!(
+            view.nodes().len(),
+            usize::try_from(slot_count).expect("small count")
+        );
+        assert_eq!(
+            view.atom_slots().len(),
+            usize::try_from(slot_count).expect("small count")
+        );
+        assert_eq!(
+            view.nodes()[view.nodes().len() - 1].occurrence_index,
+            slot_count - 1
+        );
+
+        if slot_count == 65 {
+            let short_work = DiscreteGraphLimits {
+                max_work: 64,
+                ..wide_limits
+            };
+            assert_eq!(
+                DiscreteGraphView::new(input, short_work),
+                Err(DiscreteGraphError::WorkLimitExceeded {
+                    work: 65,
+                    limit: 64,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+// Trace: FR-292-AC-1, FR-292-AC-3, FR-292-AC-5
+fn mixed_finite_profile_preserves_nested_directions_and_open_upper_bounds() {
+    let nodes = [
+        row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
         row(
-            u64::try_from(index).expect("small test index"),
-            7,
-            DiscreteNodeKind::Atom {
-                slot: u64::try_from(index).expect("small test index"),
+            1,
+            2,
+            DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: None,
+                },
+                operand: 0,
             },
-        )
-    });
+        ),
+        row(
+            2,
+            3,
+            DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(u64::MAX),
+                },
+                operand: 1,
+            },
+        ),
+    ];
+    let atom_slots = [AtomSlotIdentity::new(19)];
     let input = DiscreteGraphInput {
         edition: DISCRETE_GRAPH_V1,
-        profile: SemanticProfile::ClosedTraceV1,
-        extent: DiscreteExtent::Open { origin: u64::MAX },
-        root: 64,
-        prepared_formula: PreparedFormulaIdentity::new(3),
+        profile: DiscreteProfile::MixedFiniteV1.as_str(),
+        extent: DiscreteExtent::Closed { last: 12 },
+        root: 2,
+        prepared_formula: PreparedFormulaIdentity::new(41),
         nodes: &nodes,
         atom_slots: &atom_slots,
     };
-    let wide_limits = DiscreteGraphLimits {
-        max_nodes: 65,
-        ..limits()
-    };
-    let view = DiscreteGraphView::new(input, wide_limits).expect("65 rows fit caller limits");
-    assert_eq!(view.nodes().len(), 65);
-    assert_eq!(view.atom_slots().len(), 65);
-    assert_eq!(view.nodes()[64].occurrence_index, 64);
-    assert_eq!(view.nodes()[64].kind, DiscreteNodeKind::Atom { slot: 64 });
 
-    let short_work = DiscreteGraphLimits {
-        max_work: 64,
-        ..wide_limits
-    };
+    let view = DiscreteGraphView::new(input, limits()).expect("mixed finite graph is admitted");
+    assert_eq!(view.profile(), DiscreteProfile::MixedFiniteV1);
     assert_eq!(
-        DiscreteGraphView::new(input, short_work),
-        Err(DiscreteGraphError::WorkLimitExceeded {
-            work: 65,
-            limit: 64,
-        })
+        view.nodes()[1].kind,
+        DiscreteNodeKind::Once {
+            interval: DiscreteInterval {
+                start: 1,
+                end: None,
+            },
+            operand: 0,
+        }
     );
+}
+
+#[test]
+// Trace: FR-292-AC-4, FR-292-AC-7
+fn deeply_nested_graph_uses_bounded_iterative_validation() {
+    let mut nodes = Vec::new();
+    nodes.push(row(0, 1, DiscreteNodeKind::True));
+    for index in 1..2048_u64 {
+        nodes.push(row(
+            index,
+            index,
+            DiscreteNodeKind::Not { operand: index - 1 },
+        ));
+    }
+    let input = DiscreteGraphInput {
+        edition: DISCRETE_GRAPH_V1,
+        profile: DiscreteProfile::ClosedTraceV1.as_str(),
+        extent: DiscreteExtent::Closed { last: 0 },
+        root: 2047,
+        prepared_formula: PreparedFormulaIdentity::new(2),
+        nodes: &nodes,
+        atom_slots: &[],
+    };
+    let deep_limits = DiscreteGraphLimits {
+        max_nodes: 2048,
+        max_atom_slots: 0,
+        max_work: 4096,
+    };
+    let view = DiscreteGraphView::new(input, deep_limits).expect("deep graph is bounded");
+    assert_eq!(view.nodes().len(), 2048);
+    assert_eq!(view.root(), 2047);
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+// Trace: FR-292-AC-3, FR-292-AC-7
+fn export_preserves_supported_v1_and_v2_graphs_and_refuses_unrepresentable_values() {
+    use tl_syntax::{DiscreteExportError, FormulaSchemaVersion};
+
+    let slots = [AtomSlotIdentity::new(17)];
+    let future_nodes = [
+        row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
+        row(
+            1,
+            2,
+            DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 0,
+                    end: Some(u32::MAX.into()),
+                },
+                operand: 0,
+            },
+        ),
+    ];
+    let future = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Closed { last: u64::MAX },
+            root: 1,
+            prepared_formula: PreparedFormulaIdentity::new(4),
+            nodes: &future_nodes,
+            atom_slots: &slots,
+        },
+        limits(),
+    )
+    .expect("valid future graph");
+    let exported = future
+        .to_formula_document(FormulaSchemaVersion::V1)
+        .expect("future graph exports to v1");
+    assert_eq!(exported.schema_version(), FormulaSchemaVersion::V1);
+    assert_eq!(exported.root().0, 1);
+    assert_eq!(
+        exported.nodes()[0].kind,
+        tl_syntax::NodeKind::Proposition {
+            proposition: tl_syntax::PropositionId(17),
+        }
+    );
+
+    let open_nodes = [
+        row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
+        row(
+            1,
+            2,
+            DiscreteNodeKind::Future {
+                interval: DiscreteInterval {
+                    start: 2,
+                    end: None,
+                },
+                operand: 0,
+            },
+        ),
+    ];
+    let open = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::ClosedTraceV1.as_str(),
+            extent: DiscreteExtent::Closed { last: 3 },
+            root: 1,
+            prepared_formula: PreparedFormulaIdentity::new(7),
+            nodes: &open_nodes,
+            atom_slots: &slots,
+        },
+        limits(),
+    )
+    .expect("open interval graph is valid");
+    assert!(matches!(
+        open.to_formula_document(FormulaSchemaVersion::V1),
+        Err(DiscreteExportError::OpenUpperInterval { row: 1 })
+    ));
+
+    let past_nodes = [
+        row(0, 1, DiscreteNodeKind::Atom { slot: 0 }),
+        row(
+            1,
+            2,
+            DiscreteNodeKind::Once {
+                interval: DiscreteInterval {
+                    start: 1,
+                    end: Some(3),
+                },
+                operand: 0,
+            },
+        ),
+    ];
+    let past = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::OriginCompleteHistoryV1.as_str(),
+            extent: DiscreteExtent::Closed { last: 3 },
+            root: 1,
+            prepared_formula: PreparedFormulaIdentity::new(5),
+            nodes: &past_nodes,
+            atom_slots: &slots,
+        },
+        limits(),
+    )
+    .expect("valid past graph");
+    assert_eq!(
+        past.to_formula_document(FormulaSchemaVersion::V2)
+            .expect("past graph exports to v2")
+            .schema_version(),
+        FormulaSchemaVersion::V2
+    );
+    assert!(matches!(
+        past.to_formula_document(FormulaSchemaVersion::V1),
+        Err(DiscreteExportError::ProfileNotRepresentable { .. })
+    ));
+
+    let mixed_nodes = [row(0, 1, DiscreteNodeKind::True)];
+    let mixed = DiscreteGraphView::new(
+        DiscreteGraphInput {
+            edition: DISCRETE_GRAPH_V1,
+            profile: DiscreteProfile::MixedFiniteV1.as_str(),
+            extent: DiscreteExtent::Closed { last: 0 },
+            root: 0,
+            prepared_formula: PreparedFormulaIdentity::new(6),
+            nodes: &mixed_nodes,
+            atom_slots: &[],
+        },
+        limits(),
+    )
+    .expect("valid mixed-profile graph");
+    assert!(matches!(
+        mixed.to_formula_document(FormulaSchemaVersion::V1),
+        Err(DiscreteExportError::ProfileNotRepresentable { .. })
+    ));
 }

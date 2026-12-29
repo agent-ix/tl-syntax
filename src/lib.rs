@@ -32,9 +32,11 @@ pub use contracts::manifest::{
     validate_past_profile_implementation, PastProfileManifestError, PAST_PROFILE_IMPLEMENTATION_V1,
     PAST_PROFILE_MANIFEST_MAX_BYTES,
 };
+#[cfg(feature = "alloc")]
+pub use formula::discrete::DiscreteExportError;
 pub use formula::discrete::{
-    AtomSlotIdentity, CountedEdgeMask, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput,
-    DiscreteGraphLimits, DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind,
+    AtomSlotIdentity, DiscreteExtent, DiscreteGraphError, DiscreteGraphInput, DiscreteGraphLimits,
+    DiscreteGraphView, DiscreteInterval, DiscreteNode, DiscreteNodeKind, DiscreteProfile,
     PreparedFormulaIdentity, PreparedSubformulaIdentity, DISCRETE_GRAPH_V1,
 };
 #[cfg(feature = "alloc")]
