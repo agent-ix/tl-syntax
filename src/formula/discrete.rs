@@ -334,7 +334,8 @@ pub struct DiscreteGraphInput<'a> {
     pub prepared_formula: PreparedFormulaIdentity,
     /// Topologically ordered occurrence rows.
     pub nodes: &'a [DiscreteNode],
-    /// Opaque atom-slot identities.
+    /// Opaque atom-slot identities. Source proposition metadata, when present,
+    /// must be present on every slot and strictly increase in table order.
     pub atom_slots: &'a [DiscreteAtomSlot],
 }
 
@@ -512,9 +513,10 @@ impl<'a> DiscreteGraphView<'a> {
     /// Exports representable graphs as existing formula-v1 or formula-v2 documents.
     ///
     /// This conversion is available only with `alloc`. It refuses profiles,
-    /// bounds, and indices that the selected edition cannot represent. The
-    /// output uses dense atom-slot ordinals as proposition IDs; opaque host
-    /// identities and execution extent are intentionally omitted.
+    /// bounds, and indices that the selected edition cannot represent. Retained
+    /// source proposition IDs are reused when available; otherwise dense
+    /// atom-slot ordinals are used. Host identities, extent, and diagnostic
+    /// spans are omitted, so this is a semantic round trip.
     #[cfg(feature = "alloc")]
     pub fn to_formula_document(
         self,
@@ -575,8 +577,9 @@ impl<'a> DiscreteGraphView<'a> {
     /// Exports an infinite-profile graph as the existing unbounded-v1 document.
     ///
     /// The caller supplies the clock authority, while the graph supplies only
-    /// discrete formula structure. Host identity tokens and extent metadata are
-    /// omitted; proposition IDs are dense atom-slot ordinals.
+    /// discrete formula structure. Host identities, extent, and diagnostic
+    /// spans are omitted. Retained source proposition IDs are reused; graph-local
+    /// slots without them use dense proposition ordinals.
     #[cfg(feature = "alloc")]
     pub fn to_infinite_document(
         self,

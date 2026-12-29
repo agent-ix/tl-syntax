@@ -60,10 +60,9 @@ formula AST child edges.
 
 The graph SHALL treat atom slots as opaque caller identities. Structural equality,
 equal propositions, equal text, or equal graph fragments SHALL NOT mint an
-FSL claim, occurrence, binding, capture, or source span. Repeated uses remain
-separate node occurrences unless the caller explicitly maps them to one atom
-slot. Repeated uses SHALL remain distinct node occurrences even when the host
-maps them to one atom slot. The prepared formula and subformula identities SHALL likewise remain
+FSL claim, occurrence, binding, capture, or source span. Repeated uses SHALL
+remain distinct node occurrences even when the host maps them to one atom slot.
+The prepared formula and subformula identities SHALL likewise remain
 opaque host identities: equal identity labels permit reuse of the corresponding
 immutable prepared structure only within the caller's identity scope. They do
 not merge occurrence rows, authorize an FSL read, or establish semantic
@@ -75,18 +74,20 @@ borrowed view SHALL expose the occurrence index and subformula identity as
 separate fields on every node row.
 FSL's prepared-identity registry is responsible for assigning the same formula
 identity only to the same canonical owner graph and profile; TL preserves and
-uses those tokens without treating them as proof of owner authority.
+uses those tokens without treating them as proof of owner authority. Diagnostic
+source spans remain outside the wide graph and are omitted by edition projection.
 
 Existing formula-v1 and formula-v2 documents remain unchanged. An export to
 either edition SHALL return a typed representability refusal when the graph
 contains a value that edition cannot represent; it SHALL never truncate,
 wrap, or silently select another profile. The `alloc`-gated projection SHALL
-also round-trip representable formula-v1, formula-v2, and unbounded-v1
-documents through the wide view. Import requires explicit caller-supplied
+also semantically round-trip representable formula-v1, formula-v2, and
+unbounded-v1 documents through the wide view. Import requires explicit caller-supplied
 prepared formula, per-row subformula, atom-slot, and extent metadata; TL SHALL
 not infer those identities from structural equality. Export uses retained
 source proposition identities where supplied, otherwise dense slot ordinals,
-and explicitly omits host identity and extent metadata from legacy documents.
+and explicitly omits source spans, host identity, and extent metadata from
+legacy documents.
 
 ## Acceptance Criteria
 

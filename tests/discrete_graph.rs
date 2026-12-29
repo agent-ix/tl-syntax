@@ -572,7 +572,8 @@ fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
     use tl_syntax::{
         DiscreteAtomBinding, FormulaDocument, FormulaSchemaVersion, InfiniteClock,
         InfiniteFormulaDocument, InfiniteNode, InfiniteNodeKind, Interval, Node, NodeId, NodeKind,
-        OwnedDiscreteGraph, PropositionId, SemanticProfile, TemporalInterval, UnboundedInterval,
+        OwnedDiscreteGraph, PropositionId, SemanticProfile, SourceSpan, TemporalInterval,
+        UnboundedInterval,
     };
 
     let limits = DiscreteGraphLimits {
@@ -592,9 +593,12 @@ fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
         SemanticProfile::ClosedTraceV1,
         NodeId(1),
         vec![
-            Node::new(NodeKind::Proposition {
-                proposition: PropositionId(7),
-            }),
+            Node::with_span(
+                NodeKind::Proposition {
+                    proposition: PropositionId(7),
+                },
+                SourceSpan::new(3, 7).expect("valid source span"),
+            ),
             Node::new(NodeKind::Future {
                 interval: Interval::new(0, 2).expect("ordered test interval"),
                 operand: NodeId(0),
@@ -617,6 +621,7 @@ fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
         .to_formula_document(FormulaSchemaVersion::V1)
         .expect("v1 source exports");
     assert_eq!(round_trip.semantic_view(), finite_v1.semantic_view());
+    assert_eq!(round_trip.nodes()[0].span, None);
 
     let finite_v2 = FormulaDocument::new_v2(
         SemanticProfile::OriginCompleteHistoryV1,
@@ -653,9 +658,12 @@ fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
         InfiniteClock::EventPosition,
         NodeId(1),
         vec![
-            InfiniteNode::new(InfiniteNodeKind::Proposition {
-                proposition: PropositionId(7),
-            }),
+            InfiniteNode::with_span(
+                InfiniteNodeKind::Proposition {
+                    proposition: PropositionId(7),
+                },
+                SourceSpan::new(1, 4).expect("valid source span"),
+            ),
             InfiniteNode::new(InfiniteNodeKind::Future {
                 interval: TemporalInterval::Unbounded(UnboundedInterval::new(1)),
                 operand: NodeId(0),
@@ -679,5 +687,9 @@ fn existing_formula_editions_lift_and_export_without_changing_wire_semantics() {
         .expect("unbounded source exports");
     assert_eq!(unbounded_round_trip.clock(), infinite_source.clock());
     assert_eq!(unbounded_round_trip.root(), infinite_source.root());
-    assert_eq!(unbounded_round_trip.nodes(), infinite_source.nodes());
+    assert_eq!(
+        unbounded_round_trip.nodes()[0].kind,
+        infinite_source.nodes()[0].kind
+    );
+    assert_eq!(unbounded_round_trip.nodes()[0].span, None);
 }

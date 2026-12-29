@@ -42,7 +42,11 @@ impl OwnedDiscreteGraph {
     ) -> Result<Self, DiscreteGraphImportError> {
         let profile = DiscreteProfile::from(document.semantic_profile());
         let source_nodes = document.nodes();
-        let work = source_work(source_nodes.iter().map(|node| node.kind.operands()), limits)?;
+        let work = source_work(
+            source_nodes.iter().map(|node| node.kind.operands()),
+            atom_bindings.len(),
+            limits,
+        )?;
         check_import_limits(source_nodes.len(), atom_bindings.len(), work, limits)?;
         if source_nodes.len() != subformulas.len() {
             return Err(DiscreteGraphImportError::SubformulaCount {
@@ -83,7 +87,11 @@ impl OwnedDiscreteGraph {
         limits: DiscreteGraphLimits,
     ) -> Result<Self, DiscreteGraphImportError> {
         let source_nodes = document.nodes();
-        let work = source_work(source_nodes.iter().map(|node| node.kind.operands()), limits)?;
+        let work = source_work(
+            source_nodes.iter().map(|node| node.kind.operands()),
+            atom_bindings.len(),
+            limits,
+        )?;
         check_import_limits(source_nodes.len(), atom_bindings.len(), work, limits)?;
         if source_nodes.len() != subformulas.len() {
             return Err(DiscreteGraphImportError::SubformulaCount {
@@ -129,7 +137,7 @@ impl OwnedDiscreteGraph {
             .map_err(|_| DiscreteGraphImportError::AllocationFailure {
                 requested_bytes: atom_bindings
                     .len()
-                    .saturating_mul(core::mem::size_of::<AtomSlotIdentity>()),
+                    .saturating_mul(core::mem::size_of::<DiscreteAtomSlot>()),
             })?;
         atom_slots.extend(atom_bindings.iter().map(|binding| {
             DiscreteAtomSlot::from_proposition(binding.identity, binding.proposition)
@@ -205,9 +213,19 @@ fn check_import_limits(
 
 fn source_work(
     operands: impl Iterator<Item = [Option<super::graph::NodeId>; 2]>,
+    atom_slots: usize,
     limits: DiscreteGraphLimits,
 ) -> Result<u64, DiscreteGraphImportError> {
-    let mut work = 0_u64;
+    let mut work =
+        u64::try_from(atom_slots).map_err(|_| DiscreteGraphImportError::CountOverflow)?;
+    if work > limits.max_work {
+        return Err(DiscreteGraphImportError::Graph(
+            DiscreteGraphError::WorkLimitExceeded {
+                work,
+                limit: limits.max_work,
+            },
+        ));
+    }
     for children in operands {
         let child_count = u64::try_from(children.into_iter().flatten().count())
             .map_err(|_| DiscreteGraphImportError::CountOverflow)?;
